@@ -16,7 +16,7 @@ function sliceBetween(startText, endText) {
 const code = [
   sliceBetween("function markdownInline(", "function markdownToHTML("),
   sliceBetween("function markdownToHTML(", "function transcriptHTML("),
-  sliceBetween("function escapeHTML(", "/** Return the open panel"),
+  sliceBetween("function escapeHTML(", "function ensurePanel("),
   sliceBetween("function sanitizeLegacyFulltextGuidance(", "function friendlyError("),
 ].join("\n");
 

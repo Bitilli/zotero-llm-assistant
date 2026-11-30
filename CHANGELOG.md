@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.10
+
+- Removed the remaining detached-window fallback and related diagnostics.
+- Added an in-composer image preview with thumbnail, file name, size and a remove button.
+- Reused the cached image data URL so previewing does not encode the same image twice.
+
 ## 3.2.9
 
 - Removed the separate-window button, menu entry, localization keys and diagnostic status.

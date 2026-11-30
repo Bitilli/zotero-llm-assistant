@@ -18,6 +18,8 @@ jobs:
         run: node --check .\src\bootstrap.js
       - name: Test Markdown rendering
         run: node .\tests\test_markdown.js .\src\bootstrap.js
+      - name: Test UI contract and image preview
+        run: node .\tests\test_ui_contract.js .\src\bootstrap.js
       - name: Build XPI
         shell: pwsh
         run: .\scripts\build-release.ps1

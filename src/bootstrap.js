@@ -3,14 +3,13 @@
  *
  *   1) "大模型助手": a draggable floating chat panel inside the Zotero
  *      main window (工具 → 大模型助手（悬浮窗）, Ctrl+Alt+A, or the ↗ button in the
- *      item pane section). The same chat is also available as an item-pane
- *      section.
+ *      item pane section). The panel always stays inside the main Zotero window.
  *
  *   The public build intentionally disables the localhost code-execution bridge
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.9";
+const PLUGIN_VERSION = "3.2.10";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -360,7 +359,6 @@ LLMAssistantBridge.prototype = {
         ai: aiRegistered,
         menus: menusRegistered,
         panelInWindow: !!(doc && doc.getElementById(PANEL_ID)),
-        floatWindowOpen: floatWindows.length > 0,
         diag: diag,
       })];
     }
@@ -531,7 +529,13 @@ async function imageFromPasteEvent(event) {
     if (bytes.length < 200 || bytes.length > 20 * 1024 * 1024) {
       return null;
     }
-    return { bytes, mime, source: "粘贴到输入框的图片" };
+    return {
+      bytes,
+      mime,
+      name: String(file.name || "").trim() || "粘贴的图片",
+      source: "粘贴到输入框的图片",
+      dataUrl: "data:" + mime + ";base64," + bytesToBase64(bytes),
+    };
   }
   catch (e) {
     recordError("imageFromPasteEvent", e);
@@ -553,7 +557,8 @@ function fileToUint8Array(file) {
 
 /** Attach an image to the last user message (OpenAI-compatible format). */
 function messagesWithImage(messages, image) {
-  const dataUrl = "data:" + image.mime + ";base64," + bytesToBase64(image.bytes);
+  const dataUrl = image.dataUrl
+    || ("data:" + image.mime + ";base64," + bytesToBase64(image.bytes));
   const copy = messages.map((message) => ({ role: message.role, content: message.content }));
   for (let i = copy.length - 1; i >= 0; i--) {
     if (copy[i].role === "user") {
@@ -568,6 +573,49 @@ function messagesWithImage(messages, image) {
     }
   }
   return copy;
+}
+
+function imageSizeLabel(bytes) {
+  const size = Number(bytes) || 0;
+  if (size >= 1024 * 1024) {
+    return (size / (1024 * 1024)).toFixed(size >= 10 * 1024 * 1024 ? 0 : 1) + " MB";
+  }
+  return Math.max(1, Math.round(size / 1024)) + " KB";
+}
+
+/** Draw the pending image inside the composer, never from the global clipboard. */
+function renderImagePreview(root, session) {
+  if (!root) {
+    return;
+  }
+  const preview = root.querySelector('[data-el="imagePreview"]');
+  if (!preview) {
+    return;
+  }
+  const image = session && session.image && session.image.bytes ? session.image : null;
+  preview.style.display = image ? "flex" : "none";
+  const thumb = root.querySelector('[data-el="imageThumb"]');
+  const name = root.querySelector('[data-el="imageName"]');
+  const meta = root.querySelector('[data-el="imageMeta"]');
+  if (!image) {
+    if (thumb) {
+      thumb.removeAttribute("src");
+      thumb.removeAttribute("alt");
+    }
+    return;
+  }
+  if (thumb) {
+    thumb.src = image.dataUrl
+      || ("data:" + image.mime + ";base64," + bytesToBase64(image.bytes));
+    thumb.alt = "待发送图片：" + (image.name || "粘贴的图片");
+  }
+  if (name) {
+    name.textContent = image.name || "粘贴的图片";
+  }
+  if (meta) {
+    meta.textContent = String(image.mime || "image").toUpperCase()
+      + " · " + imageSizeLabel(image.bytes.length);
+  }
 }
 
 const FIGURE_REF_RE = /(?:图|表)\s*([0-9]{1,2}|[一二三四五六七八九十]{1,3})|Fig(?:ure)?s?\.?\s*([0-9]{1,2}[a-z]?)|Tables?\s*([0-9]{1,2})/i;
@@ -1036,7 +1084,6 @@ var sessions = [];
 var activeSessionId = "";
 var historyLoaded = false;
 var historyTimer = 0;
-var floatWindows = [];
 var lastHistoryWrite = 0;
 
 function historyPath() {
@@ -1350,16 +1397,24 @@ const FLOAT_BODY = [
   '  <label class="ai-bind" title="把这个对话固定在某篇文献上">'
   + '<input type="checkbox" data-el="bind"><span>📌 绑定文献</span></label>',
   '  <span class="ai-hint">默认跟随当前文献</span>',
-  '  <span data-el="imgHint" class="ai-hint">可在输入框粘贴图片</span>',
-  '  <button data-el="imgClear" class="ai-link-btn" title="移除本次准备发送的图片" '
-  + 'style="display:none;">清除图片</button>',
   '  <span data-el="ctx" class="ai-context-count"></span>',
   '</div>',
   '<div data-el="chips" class="ai-chips"></div>',
   '<div data-el="reason" class="ai-reason" style="display:none;"></div>',
   '<div data-el="out" class="ai-transcript" tabindex="0"></div>',
-  '<textarea data-el="q" rows="3" class="ai-input" '
-  + 'placeholder="想问什么？Ctrl+Enter 发送；图片请直接粘贴到这里"></textarea>',
+  '<div data-el="composer" class="ai-composer">',
+  '  <div data-el="imagePreview" class="ai-image-preview" style="display:none;">',
+  '    <img data-el="imageThumb" class="ai-image-thumb" alt="">',
+  '    <div class="ai-image-info">',
+  '      <span data-el="imageName" class="ai-image-name"></span>',
+  '      <span data-el="imageMeta" class="ai-image-meta"></span>',
+  '    </div>',
+  '    <button data-el="imgClear" class="ai-image-remove" '
+  + 'title="移除这张图片">移除</button>',
+  '  </div>',
+  '  <textarea data-el="q" rows="3" class="ai-input" '
+  + 'placeholder="想问什么？Ctrl+Enter 发送；图片可直接粘贴到这里"></textarea>',
+  '</div>',
   '<div class="ai-toolbar">',
   '  <button data-el="send" class="ai-primary">发送</button>',
   '  <button data-el="stop" class="ai-danger">停止</button>',
@@ -1445,8 +1500,6 @@ const FLOAT_TEMPLATE = FLOAT_HEAD
   + '#' + PANEL_ID + ' .ai-hint{font-size:.8em;color:var(--fill-secondary,#64748b);}'
   + '#' + PANEL_ID + ' .ai-context-count{margin-left:auto;font-size:.8em;'
   + 'color:var(--fill-secondary,#64748b);white-space:nowrap;}'
-  + '#' + PANEL_ID + ' .ai-link-btn{border:none;background:transparent;color:var(--ai-accent);'
-  + 'padding:2px 4px;font-size:.8em;}'
   + '#' + PANEL_ID + ' .ai-chips{display:flex;gap:5px;flex-wrap:wrap;}'
   + '#' + PANEL_ID + ' .ai-chips button{border-radius:999px;background:transparent;'
   + 'border-color:var(--ai-line);font-size:.8em;padding:3px 8px;}'
@@ -1491,11 +1544,29 @@ const FLOAT_TEMPLATE = FLOAT_HEAD
   + '#' + PANEL_ID + ' .ai-copy-msg{position:absolute;right:6px;top:6px;padding:1px 5px;'
   + 'font-size:.72em;opacity:.58;}'
   + '#' + PANEL_ID + ' .ai-copy-msg:hover{opacity:1;}'
-  + '#' + PANEL_ID + ' .ai-input{width:100%;min-height:74px;max-height:210px;resize:vertical;'
-  + 'border:1px solid var(--ai-line);border-radius:11px;background:var(--material-background,Canvas);'
-  + 'color:inherit;padding:9px 11px;font:inherit;line-height:1.55;outline:none;}'
-  + '#' + PANEL_ID + ' .ai-input:focus{border-color:var(--ai-accent);'
+  + '#' + PANEL_ID + ' .ai-composer{display:flex;flex-direction:column;width:100%;'
+  + 'border:1px solid var(--ai-line);border-radius:11px;'
+  + 'background:var(--material-background,Canvas);overflow:hidden;'
+  + 'transition:border-color .15s,box-shadow .15s;}'
+  + '#' + PANEL_ID + ' .ai-composer:focus-within{border-color:var(--ai-accent);'
   + 'box-shadow:0 0 0 3px rgba(53,106,230,.13);}'
+  + '#' + PANEL_ID + ' .ai-input{width:100%;min-height:74px;max-height:210px;resize:vertical;'
+  + 'border:0;border-radius:0;background:transparent;color:inherit;'
+  + 'padding:9px 11px;font:inherit;line-height:1.55;outline:none;box-shadow:none;}'
+  + '#' + PANEL_ID + ' .ai-input:focus{border:0;box-shadow:none;}'
+  + '#' + PANEL_ID + ' .ai-image-preview{display:flex;align-items:center;gap:9px;'
+  + 'min-width:0;padding:8px 8px 0;}'
+  + '#' + PANEL_ID + ' .ai-image-thumb{display:block;width:72px;height:50px;'
+  + 'object-fit:cover;border-radius:8px;border:1px solid var(--ai-line);'
+  + 'background:var(--ai-soft);flex:0 0 auto;}'
+  + '#' + PANEL_ID + ' .ai-image-info{display:flex;flex-direction:column;gap:2px;'
+  + 'min-width:0;flex:1;}'
+  + '#' + PANEL_ID + ' .ai-image-name{overflow:hidden;text-overflow:ellipsis;'
+  + 'white-space:nowrap;font-size:.88em;font-weight:600;}'
+  + '#' + PANEL_ID + ' .ai-image-meta{font-size:.78em;'
+  + 'color:var(--fill-secondary,#64748b);}'
+  + '#' + PANEL_ID + ' .ai-image-remove{flex:0 0 auto;min-height:26px;padding:0 8px;'
+  + 'font-size:.78em;color:#b42318;background:transparent;}'
   + '#' + PANEL_ID + ' .ai-toolbar{display:flex;justify-content:center;align-items:center;'
   + 'gap:5px;flex-wrap:wrap;}'
   + '#' + PANEL_ID + ' .ai-toolbar button{min-height:30px;padding:0 10px;line-height:1;}'
@@ -1893,8 +1964,6 @@ function renderFloat(panel) {
   }
   const bind = fref(panel, "bind");
   const ftHint = fref(panel, "ftHint");
-  const imgHint = fref(panel, "imgHint");
-  const imgClear = fref(panel, "imgClear");
   if (ftHint) {
     const targets = sessionTargetItems(session, win);
     if (targets.length === 1) {
@@ -1911,14 +1980,7 @@ function renderFloat(panel) {
   if (bind) {
     bind.checked = !!session.itemKey;
   }
-  if (imgHint) {
-    imgHint.textContent = session.image
-      ? ("已粘贴：" + session.image.source)
-      : "可在输入框粘贴图片；不会自动读取剪贴板";
-  }
-  if (imgClear) {
-    imgClear.style.display = session.image ? "inline-block" : "none";
-  }
+  renderImagePreview(panel, session);
   const reason = fref(panel, "reason");
   if (reason) {
     reason.style.display = session.reasoning ? "block" : "none";
@@ -2034,7 +2096,7 @@ function installPasteImageHandler(input, session, render) {
     }
     else {
       session.image = image;
-      session.status = "已粘贴图片；发送时会读取";
+      session.status = "已粘贴 " + (image.name || "图片") + "；发送时会读取";
     }
     render();
   });
@@ -2645,7 +2707,6 @@ function showFloatPanel() {
   }
   catch (e) {
     recordError("showFloatPanel", e);
-    openSessionWindow(activeSession().id);
     return null;
   }
 }
@@ -2655,75 +2716,6 @@ function toggleFloatPanel() {
   return showFloatPanel();
 }
 
-/**
- * Open a conversation in its own always-on-top window; several can be open at
- * once, each showing a different conversation.
- */
-function openSessionWindow(sessionId) {
-  try {
-    const session = sessionById(sessionId) || activeSession();
-    const existing = floatWindows.find((entry) => entry.id === session.id
-      && entry.win && !entry.win.closed);
-    if (existing) {
-      const panel = existing.win.document.getElementById(PANEL_ID);
-      if (panel) {
-        existing.win.focus();
-        return existing.win;
-      }
-    }
-    const main = mainWindow();
-    if (!main) {
-      recordError("openSessionWindow", new Error("no main window"));
-      return null;
-    }
-    const win = main.open("about:blank", "zotero-llm-assistant-win-" + session.id,
-      "chrome,dialog=no,resizable,alwaysRaised=yes,width=470,height=660");
-    if (!win) {
-      recordError("openSessionWindow", new Error("window.open returned null"));
-      return null;
-    }
-    const setup = () => {
-      try {
-        const doc = win.document;
-        doc.title = "AI · " + session.name;
-        if (doc.documentElement) {
-          doc.documentElement.setAttribute("style",
-            "margin:0;padding:0;overflow:hidden;background:var(--material-background,#fff);");
-        }
-        win.__zoteroLLMPanel = buildFloatPanel(win, session.id);
-        floatWindows.push({ id: session.id, win });
-        diag.window = "built";
-      }
-      catch (e) {
-        recordError("openSessionWindow.setup", e);
-      }
-    };
-    if (win.document.readyState === "complete") {
-      setup();
-    }
-    else {
-      win.addEventListener("load", setup, { once: true });
-    }
-    return win;
-  }
-  catch (e) {
-    recordError("openSessionWindow", e);
-    return null;
-  }
-}
-
-function closeAllFloatWindows() {
-  for (const entry of floatWindows) {
-    try {
-      if (entry.win && !entry.win.closed) {
-        entry.win.close();
-      }
-    }
-    catch (e) {
-    }
-  }
-  floatWindows = [];
-}
 /* ------------------------------------------------------------------ *
  *  item-pane section
  * ------------------------------------------------------------------ */
@@ -2741,16 +2733,27 @@ const PANE_BODY_XHTML = `<html:div style="display:flex;flex-direction:column;gap
     <html:span title="摘要和 PDF 全文都会自动读取">摘要 + PDF全文自动读取</html:span>
   </html:div>
   <html:div data-el="chips" style="display:flex;gap:4px;flex-wrap:wrap;"></html:div>
-  <html:textarea data-el="q" rows="3" placeholder="想问什么？Ctrl+Enter 发送" 
-style="width:100%;box-sizing:border-box;resize:vertical;"></html:textarea>
+  <html:div data-el="composer" style="border:1px solid rgba(127,127,127,.35);border-radius:8px;
+overflow:hidden;background:var(--material-background,Canvas);">
+    <html:div data-el="imagePreview" style="display:none;align-items:center;gap:8px;padding:7px 7px 0;">
+      <html:img data-el="imageThumb" alt="" style="width:64px;height:44px;object-fit:cover;
+border-radius:6px;border:1px solid rgba(127,127,127,.3);">
+      <html:div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">
+        <html:span data-el="imageName" style="font-size:11px;font-weight:600;overflow:hidden;
+text-overflow:ellipsis;white-space:nowrap;"></html:span>
+        <html:span data-el="imageMeta" style="font-size:10px;color:gray;"></html:span>
+      </html:div>
+      <html:button data-el="imgClear" title="移除这张图片">移除</html:button>
+    </html:div>
+    <html:textarea data-el="q" rows="3" placeholder="想问什么？Ctrl+Enter 发送；图片可直接粘贴到这里"
+style="width:100%;box-sizing:border-box;resize:vertical;border:0;background:transparent;"></html:textarea>
+  </html:div>
   <html:div style="display:flex;gap:4px;flex-wrap:wrap;">
     <html:button data-el="send">发送</html:button>
     <html:button data-el="stop">停止</html:button>
     <html:button data-el="save">存为笔记</html:button>
     <html:button data-el="clear">清空</html:button>
-    <html:button data-el="imgClear" style="display:none;">清除图片</html:button>
   </html:div>
-  <html:div data-el="imgHint" style="color:gray;font-size:11px;">可在输入框粘贴图片；不会自动读取剪贴板</html:div>
   <html:div data-el="ctx" style="color:gray;font-size:11px;"></html:div>
   <html:div data-el="reason" style="display:none;white-space:pre-wrap;color:gray;font-size:11px;
 max-height:120px;overflow:auto;border-left:2px solid rgba(127,127,127,.4);padding-left:6px;"></html:div>
@@ -2772,17 +2775,29 @@ const PANE_HTML = [
   '    <span title="摘要和 PDF 全文都会自动读取">摘要 + PDF全文自动读取</span>',
   '  </div>',
   '  <div data-el="chips" style="display:flex;gap:4px;flex-wrap:wrap;"></div>',
-  '  <textarea data-el="q" rows="3" placeholder="想问什么？Ctrl+Enter 发送" '
-  + 'style="width:100%;box-sizing:border-box;resize:vertical;"></textarea>',
+  '  <div data-el="composer" style="border:1px solid rgba(127,127,127,.35);'
+  + 'border-radius:8px;overflow:hidden;background:var(--material-background,Canvas);">',
+  '    <div data-el="imagePreview" style="display:none;align-items:center;gap:8px;padding:7px 7px 0;">',
+  '      <img data-el="imageThumb" alt="" style="width:64px;height:44px;object-fit:cover;'
+  + 'border-radius:6px;border:1px solid rgba(127,127,127,.3);">',
+  '      <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1;">',
+  '        <span data-el="imageName" style="font-size:11px;font-weight:600;'
+  + 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>',
+  '        <span data-el="imageMeta" style="font-size:10px;color:gray;"></span>',
+  '      </div>',
+  '      <button data-el="imgClear" title="移除这张图片">移除</button>',
+  '    </div>',
+  '    <textarea data-el="q" rows="3" '
+  + 'placeholder="想问什么？Ctrl+Enter 发送；图片可直接粘贴到这里" '
+  + 'style="width:100%;box-sizing:border-box;resize:vertical;border:0;'
+  + 'background:transparent;"></textarea>',
+  '  </div>',
   '  <div style="display:flex;gap:4px;flex-wrap:wrap;">',
   '    <button data-el="send">发送</button>',
   '    <button data-el="stop">停止</button>',
   '    <button data-el="save">存为笔记</button>',
   '    <button data-el="clear">清空</button>',
-  '    <button data-el="imgClear" style="display:none;">清除图片</button>',
   '  </div>',
-  '  <div data-el="imgHint" style="color:gray;font-size:11px;">'
-  + '可在输入框粘贴图片；不会自动读取剪贴板</div>',
   '  <div data-el="ctx" style="color:gray;font-size:11px;"></div>',
   '  <div data-el="reason" style="display:none;white-space:pre-wrap;color:gray;font-size:11px;'
   + 'max-height:120px;overflow:auto;border-left:2px solid rgba(127,127,127,.4);padding-left:6px;"></div>',
@@ -2798,7 +2813,7 @@ function paneSessionFor(itemID) {
   if (!paneSessions.has(itemID)) {
     paneSessions.set(itemID, {
       messages: [], draft: "", answer: "", reasoning: "",
-      status: "", busy: false, showSettings: false, abort: null,
+      status: "", busy: false, showSettings: false, abort: null, image: null,
     });
   }
   return paneSessions.get(itemID);
@@ -2820,16 +2835,7 @@ function renderPane(body, session) {
   q(body, "status").textContent = session.status;
   q(body, "send").disabled = session.busy;
   q(body, "stop").disabled = !session.busy;
-  const imgHint = q(body, "imgHint");
-  if (imgHint) {
-    imgHint.textContent = session.image
-      ? ("已粘贴：" + session.image.source)
-      : "可在输入框粘贴图片；不会自动读取剪贴板";
-  }
-  const imgClear = q(body, "imgClear");
-  if (imgClear) {
-    imgClear.style.display = session.image ? "inline-block" : "none";
-  }
+  renderImagePreview(body, session);
 }
 
 function mountPaneSection(body, item) {
@@ -2995,8 +3001,6 @@ function collectStatus() {
     zotero: Zotero.version,
     platform: Services.appinfo.OS,
     panelInMainWindow: !!(doc && doc.getElementById(PANEL_ID)),
-    panelInFloatWindow: floatWindows.some((entry) => entry.win && !entry.win.closed
-      && entry.win.document.getElementById(PANEL_ID)),
     itemPaneSection: aiRegistered,
     itemPaneSectionEnabled: PANE_SECTION_ENABLED,
     itemPaneElement: !!(doc && doc.querySelector(
@@ -3294,7 +3298,7 @@ function escapeHTML(text) {
     .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
 
-/** Return the open panel (in the main window or in the detached window), opening it if needed. */
+/** Return the open in-window panel, creating it if needed. */
 function ensurePanel() {
   try {
     const win = mainWindow();
@@ -3305,12 +3309,6 @@ function ensurePanel() {
         return panel;
       }
     }
-    const detached = floatWindows.find((entry) => entry.win && !entry.win.closed
-      && entry.win.document.getElementById(PANEL_ID));
-    if (detached) {
-      detached.win.focus();
-      return detached.win.document.getElementById(PANEL_ID);
-    }
     if (win) {
       const panel = buildFloatPanel(win, session.id);
       prefSet("panelOpen", true);
@@ -3319,10 +3317,6 @@ function ensurePanel() {
   }
   catch (e) {
     recordError("ensurePanel", e);
-    const opened = openSessionWindow(activeSession().id);
-    if (opened) {
-      return opened.document.getElementById(PANEL_ID);
-    }
   }
   return null;
 }
@@ -3732,8 +3726,8 @@ function startup({ id, version, rootURI }, reason) {
       recordError("startup.injectToolsMenu", e);
     }
     // Show the panel on startup unless the user closed it last time, so a fresh
-    // install is immediately visible. Falls back to a real window if the
-    // in-window panel cannot be built.
+    // install is immediately visible. The panel always lives in Zotero's main
+    // window; there is no separate-window fallback.
     if (prefGet("panelOpen", "first-run") === false) {
       return;
     }
@@ -3758,7 +3752,6 @@ function startup({ id, version, rootURI }, reason) {
       }
       catch (e) {
         recordError("autoOpen", e);
-        openSessionWindow(activeSession().id);
       }
     }, 800);
     if (!SHARED_BUILD) {
@@ -3809,7 +3802,6 @@ function shutdown() {
   }
   catch (e) {
   }
-  closeAllFloatWindows();
   try {
     if (menusRegistered) {
       Zotero.MenuManager.unregisterMenu("zotero-llm-assistant-menu");
