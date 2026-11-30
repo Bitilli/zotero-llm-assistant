@@ -10,7 +10,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.5";
+const PLUGIN_VERSION = "3.2.6";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -1391,8 +1391,9 @@ const FLOAT_TEMPLATE = FLOAT_HEAD
   + '#' + PANEL_ID + ' .ai-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;'
   + 'white-space:nowrap;color:rgba(255,255,255,.82);font-size:.88em;}'
   + '#' + PANEL_ID + ' .ai-window-actions{display:flex;align-items:center;gap:4px;}'
-  + '#' + PANEL_ID + ' button{border:1px solid var(--ai-line);border-radius:8px;'
-  + 'background:var(--ai-soft);color:inherit;padding:4px 8px;line-height:1.35;'
+  + '#' + PANEL_ID + ' button{display:inline-flex;align-items:center;justify-content:center;'
+  + 'box-sizing:border-box;border:1px solid var(--ai-line);border-radius:8px;'
+  + 'background:var(--ai-soft);color:inherit;padding:4px 9px;line-height:1;min-height:28px;'
   + 'font-size:.88em;transition:background .15s,border-color .15s,transform .08s;}'
   + '#' + PANEL_ID + ' button:hover:not(:disabled){background:var(--ai-soft-2);'
   + 'border-color:rgba(53,106,230,.45);}'
@@ -1477,8 +1478,10 @@ const FLOAT_TEMPLATE = FLOAT_HEAD
   + 'box-shadow:0 0 0 3px rgba(53,106,230,.13);}'
   + '#' + PANEL_ID + ' .ai-toolbar{display:flex;justify-content:center;align-items:center;'
   + 'gap:5px;flex-wrap:wrap;}'
+  + '#' + PANEL_ID + ' .ai-toolbar button{min-height:30px;padding:0 10px;line-height:1;}'
   + '#' + PANEL_ID + ' .ai-toolbar .ai-primary{background:linear-gradient(135deg,'
-  + 'var(--ai-accent),var(--ai-accent-2));color:#fff;border:none;font-weight:700;padding:6px 15px;}'
+  + 'var(--ai-accent),var(--ai-accent-2));color:#fff;border:none;font-weight:700;'
+  + 'padding:0 16px;}'
   + '#' + PANEL_ID + ' .ai-toolbar .ai-danger{color:#c2410c;}'
   + '#' + PANEL_ID + ' .ai-statusline{display:flex;justify-content:center;align-items:center;'
   + 'min-height:1.35em;padding:0 6px;}'

@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.6
+
+- Vertically centered button labels inside all floating-window controls.
+- Standardized bottom-toolbar button heights and padding.
+
 ## 3.2.5
 
 - Centered the complete bottom toolbar as well as its status text.
