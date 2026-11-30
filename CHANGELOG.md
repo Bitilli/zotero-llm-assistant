@@ -1,0 +1,39 @@
+# Changelog
+
+## 3.2.5
+
+- Centered the complete bottom toolbar as well as its status text.
+- Centered settings and diagnostics feedback messages.
+- Kept settings and diagnostics on the same relative text-size scale as the main conversation.
+
+## 3.2.4
+
+- Centered the bottom status line in the floating window.
+- Made settings and diagnostics inherit the window's text zoom.
+- Renamed the public project to Zotero LLM Assistant and generalized model-provider wording.
+
+## 3.2.3
+
+- Added pointer capture and an interaction shield to window dragging and edge resizing.
+- Coalesced resize updates with `requestAnimationFrame`.
+- Changed text zoom to scale typography without changing window coordinates.
+- Added compact 136 × 40 px collapsed mode.
+- Added safe Markdown rendering for headings, bold text, lists, quotes and code.
+- Removed the abstract and PDF checkboxes; abstract and full text are always included.
+- Limited image input to images explicitly pasted into the question box.
+
+## 3.2.0
+
+- Redesigned the floating window.
+- Added dedicated right, bottom and corner resize handles.
+- Added double-click maximize/restore.
+
+## 3.1.0
+
+- Made full-PDF context automatic.
+- Removed the clipboard polling and nearest-PDF screenshot behavior.
+
+## 3.0.0
+
+- Added automatic abstract and full-PDF context.
+- Added a public-build mode without the localhost bridge.

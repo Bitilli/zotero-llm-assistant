@@ -1,0 +1,27 @@
+# Build and packaging
+*.zip
+*.tmp
+dist/
+build/
+
+# Local development
+.vscode/
+.idea/
+edge-profile/
+node_modules/
+*.log
+
+# Local credentials and private data
+.env
+.env.*
+*.key
+*.pem
+*.p12
+
+# OS metadata
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local backups
+backup/

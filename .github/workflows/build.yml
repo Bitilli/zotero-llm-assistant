@@ -1,0 +1,28 @@
+name: Build Zotero XPI
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Check JavaScript syntax
+        run: node --check .\src\bootstrap.js
+      - name: Test Markdown rendering
+        run: node .\tests\test_markdown.js .\src\bootstrap.js
+      - name: Build XPI
+        shell: pwsh
+        run: .\scripts\build-release.ps1
+      - name: Upload XPI
+        uses: actions/upload-artifact@v4
+        with:
+          name: zotero-llm-assistant-xpi
+          path: release/*.xpi

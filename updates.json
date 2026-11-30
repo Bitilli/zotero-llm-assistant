@@ -1,0 +1,18 @@
+{
+  "addons": {
+    "zotero-llm-assistant@bitilli": {
+      "updates": [
+        {
+          "version": "3.2.5",
+          "update_link": "https://github.com/Bitilli/zotero-llm-assistant/releases/download/v3.2.5/zotero-llm-assistant-3.2.5.xpi",
+          "applications": {
+            "zotero": {
+              "strict_min_version": "6.999",
+              "strict_max_version": "11.*"
+            }
+          }
+        }
+      ]
+    }
+  }
+}
