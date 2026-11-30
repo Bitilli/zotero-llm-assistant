@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.7
+
+- Added left-edge and bottom-left resize handles.
+- Left-edge resizing keeps the right edge anchored and updates the window position with its width.
+
 ## 3.2.6
 
 - Vertically centered button labels inside all floating-window controls.

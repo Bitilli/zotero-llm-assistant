@@ -10,7 +10,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.6";
+const PLUGIN_VERSION = "3.2.7";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -1357,10 +1357,14 @@ const FLOAT_BODY = [
 ].join("\n");
 
 const FLOAT_GRIP = [
+  '<div data-el="resize-w" data-resize-handle="w" class="ai-resize ai-resize-w" '
+  + 'title="拖动调整宽度"></div>',
   '<div data-el="resize-e" data-resize-handle="e" class="ai-resize ai-resize-e" '
   + 'title="拖动调整宽度"></div>',
   '<div data-el="resize-s" data-resize-handle="s" class="ai-resize ai-resize-s" '
   + 'title="拖动调整高度"></div>',
+  '<div data-el="resize-sw" data-resize-handle="sw" class="ai-resize ai-resize-sw" '
+  + 'title="拖动同时调整宽高"></div>',
   '<div data-el="grip" data-resize-handle="se" class="ai-resize ai-resize-se" '
   + 'title="拖动同时调整宽高"></div>',
 ].join("\n");
@@ -1490,8 +1494,13 @@ const FLOAT_TEMPLATE = FLOAT_HEAD
   + '#' + PANEL_ID + ' [data-el="out"],#' + PANEL_ID + ' [data-el="reason"],'
   + '#' + PANEL_ID + ' [data-el="q"]{cursor:text;}'
   + '#' + PANEL_ID + ' .ai-resize{position:absolute;z-index:5;touch-action:none;}'
+  + '#' + PANEL_ID + ' .ai-resize-w{left:0;top:48px;bottom:40px;width:8px;cursor:ew-resize;}'
   + '#' + PANEL_ID + ' .ai-resize-e{right:0;top:48px;bottom:40px;width:8px;cursor:ew-resize;}'
   + '#' + PANEL_ID + ' .ai-resize-s{left:14px;right:14px;bottom:0;height:8px;cursor:ns-resize;}'
+  + '#' + PANEL_ID + ' .ai-resize-sw{left:0;bottom:0;width:24px;height:24px;cursor:nesw-resize;}'
+  + '#' + PANEL_ID + ' .ai-resize-sw:after{content:"";position:absolute;left:4px;bottom:4px;'
+  + 'width:10px;height:10px;border-left:2px solid var(--fill-secondary,#64748b);'
+  + 'border-bottom:2px solid var(--fill-secondary,#64748b);border-radius:0 0 0 2px;opacity:.65;}'
   + '#' + PANEL_ID + ' .ai-resize-se{right:0;bottom:0;width:24px;height:24px;cursor:nwse-resize;}'
   + '#' + PANEL_ID + ' .ai-resize-se:after{content:"";position:absolute;right:4px;bottom:4px;'
   + 'width:10px;height:10px;border-right:2px solid var(--fill-secondary,#64748b);'
@@ -2372,6 +2381,7 @@ function makeResizable(panel, grip, direction, win) {
   let startY = 0;
   let startW = 0;
   let startH = 0;
+  let startLeft = 0;
   let pendingX = 0;
   let pendingY = 0;
   let frame = 0;
@@ -2385,6 +2395,17 @@ function makeResizable(panel, grip, direction, win) {
     const dy = pendingY - startY;
     const maxWidth = Math.max(360, win.innerWidth - 20);
     const maxHeight = Math.max(300, win.innerHeight - 20);
+    if (direction.indexOf("w") >= 0) {
+      const rightEdge = startLeft + startW;
+      let width = Math.max(360, Math.min(maxWidth, startW - dx));
+      let left = rightEdge - width;
+      if (left < 0) {
+        left = 0;
+        width = rightEdge;
+      }
+      panel.style.left = Math.round(left) + "px";
+      panel.style.width = Math.round(width) + "px";
+    }
     if (direction.indexOf("e") >= 0) {
       panel.style.width = Math.round(Math.max(360,
         Math.min(maxWidth, startW + dx))) + "px";
@@ -2432,6 +2453,9 @@ function makeResizable(panel, grip, direction, win) {
     }
     pointerId = null;
     panel.style.willChange = "";
+    if (direction.indexOf("w") >= 0) {
+      prefSet("floatLeft", parseFloat(panel.style.left) || panel.offsetLeft);
+    }
     prefSet("floatWidth", panel.offsetWidth);
     prefSet("floatHeight", panel.offsetHeight);
   };
@@ -2446,6 +2470,7 @@ function makeResizable(panel, grip, direction, win) {
     pointerId = e.pointerId;
     startW = panel.offsetWidth;
     startH = panel.offsetHeight;
+    startLeft = parseFloat(panel.style.left) || panel.offsetLeft;
     resizing = true;
     panel.style.willChange = "width, height";
     try {
@@ -2533,8 +2558,10 @@ function buildFloatPanel(win, sessionId) {
   const head = fref(panel, "head");
   makeDraggable(panel, head, win);
   makeDraggable(panel, fref(panel, "sessionsbar"), win);
+  makeResizable(panel, fref(panel, "resize-w"), "w", win);
   makeResizable(panel, fref(panel, "resize-e"), "e", win);
   makeResizable(panel, fref(panel, "resize-s"), "s", win);
+  makeResizable(panel, fref(panel, "resize-sw"), "sw", win);
   makeResizable(panel, fref(panel, "grip"), "se", win);
   head.addEventListener("dblclick", (e) => {
     if (e.target.closest && e.target.closest("button")) {
