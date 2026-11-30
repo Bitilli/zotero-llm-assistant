@@ -10,7 +10,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.7";
+const PLUGIN_VERSION = "3.2.8";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -27,6 +27,7 @@ const PREF = "llm-assistant.";
 const DEFAULT_API_URL = "https://api.deepseek.com/chat/completions";
 const DEFAULT_MODEL = "deepseek-chat";
 const DEFAULT_MAX_CHARS = 200000;
+const HISTORY_CONTEXT_LIMIT = 30;
 // Model that can actually see images (verified against the DeepSeek API:
 // deepseek-flash reads pictures, deepseek-v4-pro does not).
 const DEFAULT_VISION_MODEL = "deepseek-flash";
@@ -39,7 +40,8 @@ const SYSTEM_PROMPT =
   + "回答尽量给出可核查的细节（深度、岩性、年龄、参考文献等）。"
   + "如果用户在【文献信息】里提供了摘要或 PDF 全文，就只依据这些材料回答，"
   + "不要因为无法联网核实就说“无法访问全文”；PDF 全文会由插件自动读取，"
-  + "只有在材料里确实没有相关信息时，才说明缺少什么。";
+  + "界面不存在“PDF全文”或“摘要”勾选项。严禁提示用户勾选、开启或重新选择这些选项。"
+  + "只有在材料里确实没有相关信息时，才说明“当前提供的文本未包含该信息”。";
 
 const PRESETS = [
   ["中文摘要", "请用中文写一段 200 字左右的摘要式总结，说明研究对象、方法、主要结论。"],
@@ -118,6 +120,14 @@ function recordError(where, e) {
     errorLog.length = 20;
   }
   log("ERROR " + message);
+}
+
+function sanitizeLegacyFulltextGuidance(text) {
+  return String(text || "")
+    .replace(/[^\n。]*(?:勾选|选择)[^\n。]*PDF\s*全文[^\n。]*(?:。|$)/gi, "")
+    .replace(/[^\n。]*PDF\s*全文[^\n。]*(?:勾选|选择)[^\n。]*(?:。|$)/gi, "")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
 }
 
 /** Turn HTTP failures into something a human can act on. */
@@ -615,6 +625,8 @@ async function buildContext(items, question) {
     parts.push("【本组共 " + list.length + " 篇文献】请针对这些文献综合回答；"
       + "需要逐篇说明时请按文献分条列出。");
   }
+  parts.push("【自动上下文】摘要和 PDF 全文由插件自动读取；",
+    "界面没有需要用户勾选的全文或摘要开关。");
   const maxChars = effectiveMaxChars();
   const perItem = list.length > 1
     ? Math.max(4000, Math.floor(maxChars / list.length))
@@ -821,8 +833,13 @@ async function runAsk({ session, item, items, question, refs, render,
       });
     }
   }
-  for (const m of session.messages) {
-    messages.push(m);
+  for (const m of session.messages.slice(-HISTORY_CONTEXT_LIMIT)) {
+    const content = m.role === "assistant"
+      ? sanitizeLegacyFulltextGuidance(m.content)
+      : m.content;
+    if (content) {
+      messages.push({ role: m.role, content });
+    }
   }
   messages.push({ role: "user", content: question });
 

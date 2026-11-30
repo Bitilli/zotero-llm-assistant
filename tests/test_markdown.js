@@ -17,11 +17,13 @@ const code = [
   sliceBetween("function markdownInline(", "function markdownToHTML("),
   sliceBetween("function markdownToHTML(", "function transcriptHTML("),
   sliceBetween("function escapeHTML(", "/** Return the open panel"),
+  sliceBetween("function sanitizeLegacyFulltextGuidance(", "function friendlyError("),
 ].join("\n");
 
 const context = { console };
 vm.createContext(context);
 vm.runInContext(code + "\nthis.markdownToHTML = markdownToHTML;", context);
+vm.runInContext(code + "\nthis.sanitizeLegacyFulltextGuidance = sanitizeLegacyFulltextGuidance;", context);
 
 const sample = [
   "### 研究结论",
@@ -53,6 +55,12 @@ for (const fragment of [
 }
 if (html.includes("**加粗文字**") || html.includes("### 研究结论")) {
   throw new Error("Raw Markdown markers remain:\n" + html);
+}
+
+const legacy = "正文结果如上。若需细节，请勾选面板上的「PDF全文」后重新提问。";
+const cleaned = context.sanitizeLegacyFulltextGuidance(legacy);
+if (cleaned.includes("勾选") || cleaned.includes("PDF全文")) {
+  throw new Error("Legacy fulltext instruction was not removed: " + cleaned);
 }
 
 console.log("Markdown rendering test passed.");

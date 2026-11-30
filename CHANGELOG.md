@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.8
+
+- Forbidden the model from suggesting a nonexistent PDF-fulltext checkbox.
+- Sanitized legacy fulltext guidance in recent conversation history.
+- Trimmed request history to the latest 30 messages.
+
 ## 3.2.7
 
 - Added left-edge and bottom-left resize handles.
