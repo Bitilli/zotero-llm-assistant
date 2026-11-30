@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.11
+
+- Added bundled KaTeX 0.16.22 formula rendering as native MathML.
+- Supports inline and display formulas written with `$...$`, `$$...$$`, `\\(...\\)`, `\\[...\\]`, or math code fences.
+- Protected TeX from Markdown emphasis rules so subscripts, fractions and asterisks render correctly.
+
 ## 3.2.10
 
 - Removed the remaining detached-window fallback and related diagnostics.

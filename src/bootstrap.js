@@ -9,7 +9,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.10";
+const PLUGIN_VERSION = "3.2.11";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -1530,6 +1530,14 @@ const FLOAT_TEMPLATE = FLOAT_HEAD
   + '#' + PANEL_ID + ' .ai-message-text h4{font-size:1em;}'
   + '#' + PANEL_ID + ' .ai-message-text p{margin:.35em 0;}'
   + '#' + PANEL_ID + ' .ai-md-space{height:.42em;}'
+  + '#' + PANEL_ID + ' .ai-math-inline{display:inline-block;max-width:100%;'
+  + 'vertical-align:middle;overflow-x:auto;overflow-y:hidden;line-height:1.25;}'
+  + '#' + PANEL_ID + ' .ai-math-inline .katex{font-size:1.06em;}'
+  + '#' + PANEL_ID + ' .ai-math-display{display:block;max-width:100%;'
+  + 'overflow-x:auto;overflow-y:hidden;margin:.72em 0;padding:.12em 0;text-align:center;}'
+  + '#' + PANEL_ID + ' .ai-math-display .katex-display{margin:.25em 0;}'
+  + '#' + PANEL_ID + ' .ai-math-fallback{text-align:left;}'
+  + '#' + PANEL_ID + ' .ai-math-fallback code{white-space:pre-wrap;overflow-wrap:anywhere;}'
   + '#' + PANEL_ID + ' .ai-message-text ul,#' + PANEL_ID + ' .ai-message-text ol{'
   + 'margin:.35em 0;padding-left:1.55em;}'
   + '#' + PANEL_ID + ' .ai-message-text li{margin:.18em 0;}'
@@ -1719,6 +1727,219 @@ function sessionTargetLabel(session, win) {
   return targetLabel(win);
 }
 
+var pluginRootURI = "";
+let katexRenderer = null;
+let katexLoadAttempted = false;
+
+function loadKatexRenderer() {
+  if (katexLoadAttempted) {
+    return katexRenderer;
+  }
+  katexLoadAttempted = true;
+  if (!pluginRootURI || typeof Services === "undefined"
+    || !Services.scriptloader) {
+    return null;
+  }
+  try {
+    const scope = {};
+    Services.scriptloader.loadSubScript(
+      pluginRootURI + "chrome/content/vendor/katex/katex.min.js",
+      scope,
+      "UTF-8"
+    );
+    katexRenderer = scope.katex || null;
+    if (!katexRenderer) {
+      recordError("loadKatexRenderer", new Error("KaTeX did not expose an API"));
+    }
+  }
+  catch (e) {
+    recordError("loadKatexRenderer", e);
+  }
+  return katexRenderer;
+}
+
+function isEscapedAt(text, index) {
+  let slashes = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i--) {
+    slashes++;
+  }
+  return slashes % 2 === 1;
+}
+
+function findUnescapedSequence(text, sequence, from) {
+  let index = text.indexOf(sequence, from);
+  while (index >= 0) {
+    if (!isEscapedAt(text, index)) {
+      return index;
+    }
+    index = text.indexOf(sequence, index + sequence.length);
+  }
+  return -1;
+}
+
+function findClosingDollar(text, from) {
+  for (let i = from; i < text.length; i++) {
+    if (text[i] === "\n" || text[i] === "`") {
+      return -1;
+    }
+    if (text[i] !== "$" || isEscapedAt(text, i)) {
+      continue;
+    }
+    if (text[i + 1] === "$") {
+      i++;
+      continue;
+    }
+    return i;
+  }
+  return -1;
+}
+
+function fencedCodeRanges(text) {
+  const ranges = [];
+  const fence = /^[ \t]*```[^\r\n]*$/gm;
+  let opening = -1;
+  let match;
+  while ((match = fence.exec(text))) {
+    if (opening < 0) {
+      opening = match.index;
+    }
+    else {
+      ranges.push([opening, match.index + match[0].length]);
+      opening = -1;
+    }
+  }
+  if (opening >= 0) {
+    ranges.push([opening, text.length]);
+  }
+  return ranges;
+}
+
+function renderMathFragment(tex, displayMode) {
+  const source = String(tex || "").trim();
+  const kind = displayMode ? "ai-math-display" : "ai-math-inline";
+  const renderer = katexRenderer || loadKatexRenderer();
+  if (renderer && typeof renderer.renderToString === "function" && source) {
+    try {
+      const rendered = renderer.renderToString(source, {
+        displayMode: !!displayMode,
+        output: "mathml",
+        throwOnError: false,
+        strict: "ignore",
+        trust: false,
+      });
+      return '<span class="' + kind + '">' + rendered + "</span>";
+    }
+    catch (e) {
+      recordError("renderMathFragment", e);
+    }
+  }
+  return '<span class="' + kind + ' ai-math-fallback">'
+    + "<code>" + escapeHTML(source) + "</code></span>";
+}
+
+/**
+ * Protect formulas before Markdown parsing, so TeX commands such as \\frac,
+ * subscripts and asterisks are never interpreted as Markdown.
+ */
+function maskMathExpressions(text) {
+  const source = String(text || "");
+  const tokens = [];
+  const ranges = fencedCodeRanges(source);
+  let rangeIndex = 0;
+  let out = "";
+  let i = 0;
+
+  const addMath = (tex, displayMode, end) => {
+    const index = tokens.push(renderMathFragment(tex, displayMode)) - 1;
+    out += "\u0002MATH" + index + "\u0002";
+    i = end;
+  };
+
+  while (i < source.length) {
+    while (rangeIndex < ranges.length && i >= ranges[rangeIndex][1]) {
+      rangeIndex++;
+    }
+    if (rangeIndex < ranges.length && i >= ranges[rangeIndex][0]
+      && i < ranges[rangeIndex][1]) {
+      const end = ranges[rangeIndex][1];
+      out += source.slice(i, end);
+      i = end;
+      continue;
+    }
+
+    if (source[i] === "`" && !isEscapedAt(source, i)) {
+      const lineEnd = source.indexOf("\n", i);
+      const limit = lineEnd < 0 ? source.length : lineEnd;
+      const close = source.indexOf("`", i + 1);
+      if (close >= 0 && close < limit) {
+        out += source.slice(i, close + 1);
+        i = close + 1;
+        continue;
+      }
+    }
+
+    if (source[i] === "\\" && !isEscapedAt(source, i)) {
+      const environment = source.slice(i).match(/^\\begin\{([A-Za-z*]+)\}/);
+      if (environment && /^(?:equation|align|aligned|gather|gathered|multline|eqnarray|displaymath)$/i
+        .test(environment[1])) {
+        const endToken = "\\end{" + environment[1] + "}";
+        const close = findUnescapedSequence(
+          source, endToken, i + environment[0].length);
+        if (close >= 0) {
+          addMath(source.slice(i, close + endToken.length), true,
+            close + endToken.length);
+          continue;
+        }
+      }
+    }
+
+    if (source.startsWith("$$", i) && !isEscapedAt(source, i)) {
+      const close = findUnescapedSequence(source, "$$", i + 2);
+      if (close >= 0) {
+        addMath(source.slice(i + 2, close), true, close + 2);
+        continue;
+      }
+    }
+    if (source.startsWith("\\[", i) && !isEscapedAt(source, i)) {
+      const close = findUnescapedSequence(source, "\\]", i + 2);
+      if (close >= 0) {
+        addMath(source.slice(i + 2, close), true, close + 2);
+        continue;
+      }
+    }
+    if (source.startsWith("\\(", i) && !isEscapedAt(source, i)) {
+      const close = findUnescapedSequence(source, "\\)", i + 2);
+      if (close >= 0) {
+        addMath(source.slice(i + 2, close), false, close + 2);
+        continue;
+      }
+    }
+    if (source[i] === "$" && !isEscapedAt(source, i)
+      && source[i + 1] && !/\s/.test(source[i + 1])
+      && source[i + 1] !== "$") {
+      const close = findClosingDollar(source, i + 1);
+      if (close > i + 1) {
+        const tex = source.slice(i + 1, close);
+        const following = source[close + 1] || "";
+        if (!/\s$/.test(tex) && !tex.includes("\n") && !/^\d/.test(following)) {
+          addMath(tex, false, close + 1);
+          continue;
+        }
+      }
+    }
+
+    out += source[i];
+    i++;
+  }
+  return { text: out, tokens };
+}
+
+function restoreMathExpressions(html, tokens) {
+  return String(html).replace(/\u0002MATH(\d+)\u0002/g, (match, index) => {
+    return tokens[Number(index)] || "";
+  });
+}
+
 function markdownInline(text) {
   const codeTokens = [];
   let out = String(text || "").replace(/`([^`\n]+)`/g, (match, code) => {
@@ -1742,10 +1963,12 @@ function markdownInline(text) {
  * any markup is inserted, so model output cannot inject arbitrary HTML.
  */
 function markdownToHTML(text) {
-  const lines = escapeHTML(text).split(/\r?\n/);
+  const masked = maskMathExpressions(text);
+  const lines = escapeHTML(masked.text).split(/\r?\n/);
   const html = [];
   let list = "";
   let inFence = false;
+  let fenceLanguage = "";
   let fenceLines = [];
 
   const closeList = () => {
@@ -1759,8 +1982,17 @@ function markdownToHTML(text) {
     if (/^\s*```/.test(line)) {
       closeList();
       if (inFence) {
-        html.push("<pre><code>" + fenceLines.join("\n") + "</code></pre>");
+        if (/^(?:math|latex|tex)$/i.test(fenceLanguage)) {
+          html.push(renderMathFragment(fenceLines.join("\n"), true));
+        }
+        else {
+          html.push("<pre><code>" + fenceLines.join("\n") + "</code></pre>");
+        }
         fenceLines = [];
+      }
+      else {
+        const language = line.match(/^\s*```\s*([A-Za-z0-9_-]+)?/);
+        fenceLanguage = language && language[1] ? language[1] : "";
       }
       inFence = !inFence;
       continue;
@@ -1813,9 +2045,14 @@ function markdownToHTML(text) {
   }
   closeList();
   if (inFence) {
-    html.push("<pre><code>" + fenceLines.join("\n") + "</code></pre>");
+    if (/^(?:math|latex|tex)$/i.test(fenceLanguage)) {
+      html.push(renderMathFragment(fenceLines.join("\n"), true));
+    }
+    else {
+      html.push("<pre><code>" + fenceLines.join("\n") + "</code></pre>");
+    }
   }
-  return html.join("");
+  return restoreMathExpressions(html.join(""), masked.tokens);
 }
 
 function transcriptHTML(session) {
@@ -3011,6 +3248,9 @@ function collectStatus() {
     apiKey: key ? ("已保存（末 4 位 " + String(key).slice(-4) + "）") : "未填写",
     model: prefGet("model", DEFAULT_MODEL),
     apiUrl: prefGet("apiUrl", DEFAULT_API_URL),
+    mathRenderer: katexRenderer
+      ? ("KaTeX " + (katexRenderer.version || "已加载"))
+      : (katexLoadAttempted ? "未加载" : "待加载"),
     lastError: diag.lastError || "无",
     errors: errorLog.slice(0, 5),
   };
@@ -3169,6 +3409,7 @@ function renderDiagnostics(container, session, back) {
     line("API Key", status.apiKey, status.apiKey.indexOf("已保存") === 0),
     line("模型", status.model),
     line("API 地址", status.apiUrl),
+    line("公式渲染", status.mathRenderer, status.mathRenderer.indexOf("KaTeX") === 0),
     line("最近错误", status.lastError, status.lastError === "无" ? true : false),
   ];
   if (!SHARED_BUILD) {
@@ -3681,6 +3922,14 @@ function startup({ id, version, rootURI }, reason) {
   }
   else {
     log("v" + PLUGIN_VERSION + " shared build (no bridge, no update channel)");
+  }
+
+  pluginRootURI = rootURI || "";
+  try {
+    loadKatexRenderer();
+  }
+  catch (e) {
+    recordError("startup.loadKatexRenderer", e);
   }
 
   try {
