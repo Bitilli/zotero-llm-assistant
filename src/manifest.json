@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Zotero LLM Assistant",
-  "version": "3.2.8",
+  "version": "3.2.9",
   "description": "A configurable LLM literature assistant for Zotero with automatic abstract and full-PDF context, safe Markdown rendering, and paste-only images.",
   "author": "Bitilli",
   "homepage_url": "https://github.com/Bitilli/zotero-llm-assistant",

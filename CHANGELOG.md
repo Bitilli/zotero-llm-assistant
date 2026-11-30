@@ -1,5 +1,10 @@
 # Changelog
 
+## 3.2.9
+
+- Removed the separate-window button, menu entry, localization keys and diagnostic status.
+- Kept the floating panel inside the main Zotero window.
+
 ## 3.2.8
 
 - Forbidden the model from suggesting a nonexistent PDF-fulltext checkbox.

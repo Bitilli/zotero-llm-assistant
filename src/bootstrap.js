@@ -10,7 +10,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.8";
+const PLUGIN_VERSION = "3.2.9";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -1334,7 +1334,6 @@ const FLOAT_HEAD = [
   '  <button data-el="session-new" class="ai-compact" title="新建对话">＋</button>',
   '  <button data-el="session-rename" class="ai-compact" title="重命名这个对话">✎</button>',
   '  <button data-el="session-delete" class="ai-compact" title="删除这个对话">🗑</button>',
-  '  <button data-el="session-window" class="ai-compact" title="放到独立窗口">⧉</button>',
   '  <span class="ai-zoom-label">字号</span>',
   '  <button data-el="zoom-out" class="ai-compact" title="缩小字体">A－</button>',
   '  <button data-el="zoom-in" class="ai-compact" title="放大字体">A＋</button>',
@@ -2244,9 +2243,6 @@ function wireFloatHead(panel) {
     }
     mountFloatBody(panel);
   });
-  fref(panel, "session-window").addEventListener("click", () => {
-    openSessionWindow(panelSession(panel).id);
-  });
   fref(panel, "settings").addEventListener("click", () => {
     panelSession(panel).showSettings = true;
     mountSettings(fref(panel, "body"), panelSession(panel), () => mountFloatBody(panel));
@@ -2716,11 +2712,6 @@ function openSessionWindow(sessionId) {
   }
 }
 
-/** Kept for the menu entry: open the active conversation in its own window. */
-function openFloatWindow() {
-  return openSessionWindow(activeSession().id);
-}
-
 function closeAllFloatWindows() {
   for (const entry of floatWindows) {
     try {
@@ -3129,7 +3120,6 @@ async function selfTest() {
   const status = collectStatus();
   const checks = [
     ["面板已建立（主窗口内）", status.panelInMainWindow],
-    ["面板已建立（独立窗口）", status.panelInFloatWindow],
     ["条目面板栏目已注册", status.itemPaneSection],
     ["条目面板栏目已渲染", status.itemPaneElement],
     ["工具菜单已注册", status.toolsMenu],
@@ -3165,7 +3155,6 @@ function renderDiagnostics(container, session, back) {
     line("插件版本", status.plugin),
     line("Zotero", status.zotero + " / " + status.platform),
     line("悬浮面板（主窗口）", status.panelInMainWindow ? "已建立" : "未建立", status.panelInMainWindow),
-    line("独立窗口面板", status.panelInFloatWindow ? "已建立" : "未建立", status.panelInFloatWindow),
     line("条目面板栏目", PANE_SECTION_ENABLED
       ? (status.itemPaneSection ? "已注册" : "未注册")
       : "已停用（改用工具栏按钮/菜单/快捷键）",
@@ -3511,6 +3500,10 @@ function injectToolsMenu(win) {
     }
     catch (e) {
     }
+    const staleWindowItem = doc.getElementById("zotero-llm-assistant-menuitem-window");
+    if (staleWindowItem) {
+      staleWindowItem.remove();
+    }
     if (!doc.getElementById("zotero-llm-assistant-menuseparator")) {
       const separator = doc.createXULElement("menuseparator");
       separator.id = "zotero-llm-assistant-menuseparator";
@@ -3518,7 +3511,6 @@ function injectToolsMenu(win) {
     }
     const entries = [
       ["zotero-llm-assistant-menuitem", "大模型助手（悬浮窗）", () => toggleFloatPanel()],
-      ["zotero-llm-assistant-menuitem-window", "大模型助手（独立窗口）", () => openFloatWindow()],
     ];
     if (!SHARED_BUILD) {
       entries.push(["zotero-llm-assistant-menuitem-update", "检查大模型助手更新",
