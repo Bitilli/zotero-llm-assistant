@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.12
+
+- Fixed conversation controls retaining the initially selected session after switching chats.
+- Added a confirmation dialog before clearing the current conversation.
+- Clearing now also stops an active request, removes the pending image, draft and rendered answer.
+
 ## 3.2.11
 
 - Added bundled KaTeX 0.16.22 formula rendering as native MathML.

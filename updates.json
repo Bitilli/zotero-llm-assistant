@@ -3,8 +3,8 @@
     "zotero-llm-assistant@bitilli": {
       "updates": [
         {
-          "version": "3.2.11",
-          "update_link": "https://github.com/Bitilli/zotero-llm-assistant/releases/download/v3.2.11/zotero-llm-assistant-3.2.11.xpi",
+          "version": "3.2.12",
+          "update_link": "https://github.com/Bitilli/zotero-llm-assistant/releases/download/v3.2.12/zotero-llm-assistant-3.2.12.xpi",
           "applications": {
             "zotero": {
               "strict_min_version": "6.999",

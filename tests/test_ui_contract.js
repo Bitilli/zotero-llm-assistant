@@ -22,10 +22,17 @@ for (const required of [
   'data-el="imageMeta"',
   'data-el="imgClear"',
   "function renderImagePreview(",
+  'Services.prompt.confirm(win, "清空当前对话"',
+  "() => panelSession(panel)",
+  "session.runEpoch = (session.runEpoch || 0) + 1",
 ]) {
   if (!source.includes(required)) {
     throw new Error("Missing composer image-preview contract: " + required);
   }
+}
+
+if (source.includes("function wireFloatBody(panel) {\n  const session = panelSession(panel);")) {
+  throw new Error("Conversation controls still capture the initially selected session");
 }
 
 const start = source.indexOf("function bytesToBase64(");

@@ -9,7 +9,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.11";
+const PLUGIN_VERSION = "3.2.12";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -845,6 +845,8 @@ async function runAsk({ session, item, items, question, refs, render,
     render();
     return;
   }
+  const runEpoch = (session.runEpoch || 0) + 1;
+  session.runEpoch = runEpoch;
 
   // Only an image explicitly pasted into the question box is attached.
   const pastedImage = session.image && session.image.bytes ? session.image : null;
@@ -867,6 +869,9 @@ async function runAsk({ session, item, items, question, refs, render,
         + (context.fulltextNote ? "（" + context.fulltextNote + "）" : "");
     }
   }
+  if (session.runEpoch !== runEpoch) {
+    return;
+  }
 
   const messages = [{ role: "system", content: SYSTEM_PROMPT }];
   if (context.text) {
@@ -880,6 +885,9 @@ async function runAsk({ session, item, items, question, refs, render,
         content: "【选中句子在 PDF 中的上下文（供你判断语义，不必逐字复述）】\n" + snippet,
       });
     }
+  }
+  if (session.runEpoch !== runEpoch) {
+    return;
   }
   for (const m of session.messages.slice(-HISTORY_CONTEXT_LIMIT)) {
     const content = m.role === "assistant"
@@ -909,6 +917,9 @@ async function runAsk({ session, item, items, question, refs, render,
       image: pastedImage,
       signal: abort.signal,
       onDelta: (text) => {
+        if (session.runEpoch !== runEpoch) {
+          return;
+        }
         session.answer += text;
         if (onToken) {
           onToken(text);
@@ -919,6 +930,9 @@ async function runAsk({ session, item, items, question, refs, render,
         }
       },
       onReasoning: (text) => {
+        if (session.runEpoch !== runEpoch) {
+          return;
+        }
         session.reasoning += text;
         if (onThink) {
           onThink(text);
@@ -929,6 +943,9 @@ async function runAsk({ session, item, items, question, refs, render,
         }
       },
     });
+    if (session.runEpoch !== runEpoch) {
+      return;
+    }
     session.messages.push({ role: "user", content: question });
     session.messages.push({ role: "assistant", content: session.answer });
     session.status = "完成 · " + ((Date.now() - started) / 1000).toFixed(1) + " 秒 · "
@@ -936,12 +953,18 @@ async function runAsk({ session, item, items, question, refs, render,
       + (usingImage ? "（已用 " + prefGet("visionModel", DEFAULT_VISION_MODEL) + " 读图）" : "");
   }
   catch (e) {
+    if (session.runEpoch !== runEpoch) {
+      return;
+    }
     session.status = abort.aborted ? "已停止" : ("出错：" + friendlyError(e.message || e));
     if (!abort.aborted) {
       recordError("ask", e);
     }
   }
   finally {
+    if (session.runEpoch !== runEpoch) {
+      return;
+    }
     session.busy = false;
     session.abort = null;
     if (onDone) {
@@ -1094,7 +1117,7 @@ function historyPath() {
 function runtimeFields() {
   return {
     answer: "", reasoning: "", liveQuestion: "",
-    status: "", busy: false, abort: null,
+    status: "", busy: false, abort: null, runEpoch: 0,
     showSettings: false, showDiagnostics: false, collapsed: false,
     followBottom: true,
     image: null,
@@ -2314,6 +2337,7 @@ function installPasteImageHandler(input, session, render) {
   if (!input) {
     return;
   }
+  const getSession = typeof session === "function" ? session : () => session;
   input.addEventListener("paste", async (event) => {
     const data = event.clipboardData;
     const hasImage = !!(data && (
@@ -2328,28 +2352,34 @@ function installPasteImageHandler(input, session, render) {
     }
     event.preventDefault();
     const image = await imageFromPasteEvent(event);
+    const current = getSession();
+    if (!current) {
+      return;
+    }
     if (!image) {
-      session.status = "粘贴图片读取失败，请重新复制后粘贴";
+      current.status = "粘贴图片读取失败，请重新复制后粘贴";
     }
     else {
-      session.image = image;
-      session.status = "已粘贴 " + (image.name || "图片") + "；发送时会读取";
+      current.image = image;
+      current.status = "已粘贴 " + (image.name || "图片") + "；发送时会读取";
     }
     render();
   });
 }
 
 function wireFloatBody(panel) {
-  const session = panelSession(panel);
   const win = panel.ownerDocument.defaultView;
 
   fref(panel, "imgClear").addEventListener("click", () => {
+    const session = panelSession(panel);
     session.image = null;
     session.status = "已清除粘贴图片";
     renderFloat(panel);
   });
-  installPasteImageHandler(fref(panel, "q"), session, () => renderFloat(panel));
+  installPasteImageHandler(fref(panel, "q"), () => panelSession(panel),
+    () => renderFloat(panel));
   fref(panel, "bind").addEventListener("change", (e) => {
+    const session = panelSession(panel);
     if (e.target.checked) {
       const items = readingTargets(win);
       if (!items.length) {
@@ -2380,23 +2410,27 @@ function wireFloatBody(panel) {
   });
   fref(panel, "send").addEventListener("click", () => askFloat(panel));
   fref(panel, "stop").addEventListener("click", () => {
+    const session = panelSession(panel);
     if (session.abort) {
       session.abort.abort();
     }
   });
   fref(panel, "save").addEventListener("click", async () => {
+    const session = panelSession(panel);
     await saveNoteFor(sessionTargetItems(session, win), session, (status) => {
       session.status = status;
     });
     renderFloat(panel);
   });
   fref(panel, "copy").addEventListener("click", () => {
+    const session = panelSession(panel);
     const last = session.messages.filter((m) => m.role === "assistant").pop();
     const text = last ? last.content : session.answer;
     session.status = copyText(text) ? "已复制最后一条回答" : "复制失败";
     renderFloat(panel);
   });
   fref(panel, "copy-all").addEventListener("click", () => {
+    const session = panelSession(panel);
     const lines = [];
     for (const message of session.messages) {
       if (message.role === "system") {
@@ -2415,6 +2449,7 @@ function wireFloatBody(panel) {
       const win = panel.ownerDocument.defaultView;
       const selection = win.getSelection ? String(win.getSelection()) : "";
       if (selection) {
+        const session = panelSession(panel);
         e.preventDefault();
         session.status = copyText(selection) ? "已复制选中的文字" : "复制失败";
         renderFloat(panel);
@@ -2428,6 +2463,7 @@ function wireFloatBody(panel) {
     if (index === null || index === undefined) {
       return;
     }
+    const session = panelSession(panel);
     const message = session.messages[Number(index)];
     if (message) {
       session.status = copyText(message.content) ? "已复制这段回答" : "复制失败";
@@ -2439,6 +2475,7 @@ function wireFloatBody(panel) {
     updateScrollHint(panel);
   });
   fref(panel, "to-bottom").addEventListener("click", () => {
+    const session = panelSession(panel);
     const out = fref(panel, "out");
     session.followBottom = true;
     if (out) {
@@ -2453,17 +2490,41 @@ function wireFloatBody(panel) {
   fref(panel, "zoom-out").addEventListener("click", () => stepZoom(panel, -0.1));
   fref(panel, "zoom-in").addEventListener("click", () => stepZoom(panel, 0.1));
   fref(panel, "zoom-reset").addEventListener("click", () => {
+    const session = panelSession(panel);
     prefSet("floatZoomPercent", 100);
     applyZoom(panel);
     session.status = "字号恢复 100%";
     renderFloat(panel);
   });
   fref(panel, "clear").addEventListener("click", () => {
+    const session = panelSession(panel);
+    if (!Services.prompt.confirm(win, "清空当前对话",
+      "确定清空对话「" + session.name + "」吗？\n\n"
+      + "全部聊天消息、当前回答和待发送图片都会被删除，"
+      + "但对话本身及文献绑定会保留。\n\n"
+      + (session.busy ? "当前回答仍在生成，确认后会先停止请求。\n\n" : "")
+      + "此操作无法撤销。")) {
+      return;
+    }
+    session.runEpoch = (session.runEpoch || 0) + 1;
+    if (session.abort) {
+      session.abort.abort();
+    }
+    session.busy = false;
+    session.abort = null;
     session.messages = [];
+    session.draft = "";
     session.answer = "";
     session.reasoning = "";
     session.liveQuestion = "";
+    session.image = null;
+    session.followBottom = true;
     session.status = "本对话已清空（对话本身还在）";
+    session.updatedAt = Date.now();
+    const input = fref(panel, "q");
+    if (input) {
+      input.value = "";
+    }
     saveHistory();
     renderFloat(panel);
   });
