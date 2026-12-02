@@ -30,6 +30,9 @@ for (const required of [
   "tabs.getTabInfo(tabs.selectedID)",
   "Services.focus && Services.focus.activeWindow",
   "!session.autoItemKey || session.autoItemKey !== current[0].key",
+  "function activeReaderAttachment(",
+  "当前打开的 PDF 附件",
+  "当前 PDF：",
 ]) {
   if (!source.includes(required)) {
     throw new Error("Missing composer image-preview contract: " + required);

@@ -9,7 +9,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.13";
+const PLUGIN_VERSION = "3.2.14";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -191,34 +191,32 @@ function mainWindow() {
   }
 }
 
-function parentItemForAttachment(itemID) {
-  const attachment = itemID ? Zotero.Items.get(itemID) : null;
-  if (!attachment) {
-    return null;
-  }
-  return attachment.parentItem || attachment;
-}
-
-/** The bibliographic item behind the focused PDF reader. */
-function readerItem() {
+function focusedReaderAttachment() {
   try {
     const win = mainWindow();
     const activeWindow = Services.focus && Services.focus.activeWindow;
-    // Reader windows opened outside the tab area are not represented by the
-    // main window's selected tab, so inspect the focused reader window first.
     if (activeWindow && activeWindow !== win) {
       for (const reader of Zotero.Reader._readers || []) {
         if (!reader || reader._isTabClosed) {
           continue;
         }
         if (reader._window === activeWindow || reader._iframeWindow === activeWindow) {
-          const focusedItem = parentItemForAttachment(reader.itemID);
-          if (focusedItem) {
-            return focusedItem;
+          const attachment = Zotero.Items.get(reader.itemID);
+          if (attachment) {
+            return attachment;
           }
         }
       }
     }
+  }
+  catch (e) {
+  }
+  return null;
+}
+
+function selectedTabAttachment() {
+  try {
+    const win = mainWindow();
     const tabs = win && win.Zotero_Tabs;
     if (!tabs || typeof tabs.getTabInfo !== "function") {
       return null;
@@ -227,11 +225,22 @@ function readerItem() {
     if (!info || !String(info.type || "").startsWith("reader")) {
       return null;
     }
-    return parentItemForAttachment(info.data && info.data.itemID);
+    return Zotero.Items.get(info.data && info.data.itemID);
   }
   catch (e) {
     return null;
   }
+}
+
+/** The actual PDF attachment being read, not merely its parent paper. */
+function activeReaderAttachment() {
+  return focusedReaderAttachment() || selectedTabAttachment();
+}
+
+/** The bibliographic item behind the focused PDF reader. */
+function readerItem() {
+  const attachment = activeReaderAttachment();
+  return attachment ? (attachment.parentItem || attachment) : null;
 }
 
 /** Target of a question: the open article first, then the selected item. */
@@ -276,9 +285,11 @@ function targetDescription(win) {
     };
   }
   const prefix = fromReader ? "正在看：" : "选中：";
+  const activePDF = fromReader ? activeReaderAttachment() : null;
+  const pdfTitle = activePDF ? String(activePDF.getField("title") || "PDF") : "";
   return {
-    label: prefix + details[0].compact,
-    full: prefix + details[0].full,
+    label: prefix + details[0].compact + (pdfTitle ? " · " + pdfTitle : ""),
+    full: prefix + details[0].full + (pdfTitle ? "\n当前 PDF 附件：" + pdfTitle : ""),
   };
 }
 
@@ -331,7 +342,9 @@ function readingContextKey(win) {
   const reader = readerItem();
   const items = reader ? [reader] : selectedItems(win);
   const source = reader ? "reader" : "selection";
-  return source + ":" + items.map((item) => item.libraryID + "/" + item.key).join(",");
+  const attachment = reader ? activeReaderAttachment() : null;
+  return source + ":" + items.map((item) => item.libraryID + "/" + item.key).join(",")
+    + (attachment ? "|pdf:" + attachment.libraryID + "/" + attachment.key : "");
 }
 
 function refreshReadingContext(force) {
@@ -383,7 +396,7 @@ function registerReadingContextTracking() {
   if (!readingContextPollTimer) {
     // Also catches focus changes between separate reader windows, for which
     // Zotero does not emit an item/tab selection event.
-    readingContextPollTimer = setInterval(() => refreshReadingContext(false), 900);
+    readingContextPollTimer = setInterval(() => refreshReadingContext(false), 350);
   }
 }
 
@@ -562,7 +575,32 @@ LLMAssistantBridge.prototype = {
  *  shared AI logic
  * ------------------------------------------------------------------ */
 
-function findPDF(item) {
+function preferredPDF(item, preferredAttachment) {
+  const preferred = typeof preferredAttachment === "number"
+    || typeof preferredAttachment === "string"
+    ? Zotero.Items.get(Number(preferredAttachment))
+    : preferredAttachment;
+  if (!preferred || !preferred.isFileAttachment
+    || !preferred.isFileAttachment()
+    || preferred.attachmentContentType !== "application/pdf") {
+    return null;
+  }
+  if (item.id === preferred.id || preferred.parentItem === item
+    || (preferred.parentItem && preferred.parentItem.id === item.id)) {
+    return preferred;
+  }
+  return null;
+}
+
+function findPDF(item, preferredAttachment) {
+  if (item && item.isFileAttachment && item.isFileAttachment()
+    && item.attachmentContentType === "application/pdf") {
+    return item;
+  }
+  const preferred = preferredPDF(item, preferredAttachment);
+  if (preferred) {
+    return preferred;
+  }
   for (const id of item.getAttachments()) {
     const att = Zotero.Items.get(id);
     if (att && att.isFileAttachment() && att.attachmentContentType === "application/pdf") {
@@ -572,8 +610,8 @@ function findPDF(item) {
   return null;
 }
 
-async function fullTextOf(item) {
-  const att = findPDF(item);
+async function fullTextOf(item, preferredAttachment) {
+  const att = findPDF(item, preferredAttachment);
   if (!att) {
     return { text: "", note: "没有 PDF 附件" };
   }
@@ -590,20 +628,30 @@ async function fullTextOf(item) {
 }
 
 /** Does this item have a PDF whose full text is already indexed? */
-function fullTextAvailable(item) {
+function fullTextAvailable(item, preferredAttachment) {
   try {
-    const att = findPDF(item);
+    const att = findPDF(item, preferredAttachment);
     if (!att) {
-      return { available: false, reason: "no-pdf", chars: 0 };
+      return { available: false, reason: "no-pdf", chars: 0, attachmentTitle: "" };
     }
     const cache = Zotero.Fulltext.getItemCacheFile(att);
     if (!cache || !cache.exists()) {
-      return { available: false, reason: "not-indexed", chars: 0 };
+      return {
+        available: false,
+        reason: "not-indexed",
+        chars: 0,
+        attachmentTitle: att.getField("title") || "PDF",
+      };
     }
-    return { available: true, reason: "", chars: cache.fileSize || 0 };
+    return {
+      available: true,
+      reason: "",
+      chars: cache.fileSize || 0,
+      attachmentTitle: att.getField("title") || "PDF",
+    };
   }
   catch (e) {
-    return { available: false, reason: "error", chars: 0 };
+    return { available: false, reason: "error", chars: 0, attachmentTitle: "" };
   }
 }
 
@@ -749,7 +797,7 @@ const FIGURE_REF_RE = /(?:图|表)\s*([0-9]{1,2}|[一二三四五六七八九十
  * around it out of the PDF text layer, so the (text-only) model at least sees
  * what the figure is described as.
  */
-async function figureContext(items, question) {
+async function figureContext(items, question, preferredAttachment) {
   const match = String(question || "").match(FIGURE_REF_RE);
   if (!match) {
     return { label: "", text: "" };
@@ -764,7 +812,7 @@ async function figureContext(items, question) {
     : ["图 " + label, "图" + label, "Fig. " + label, "Fig " + label,
        "Figure " + label, "Fig." + label];
   for (const item of items) {
-    const { text } = await fullTextOf(item);
+    const { text } = await fullTextOf(item, preferredAttachment);
     if (!text) {
       continue;
     }
@@ -782,7 +830,7 @@ async function figureContext(items, question) {
   return { label: "", text: "" };
 }
 
-async function buildContext(items, question) {
+async function buildContext(items, question, preferredAttachment) {
   const list = (Array.isArray(items) ? items : [items]).filter(Boolean);
   const parts = [];
   const push = (label, value) => {
@@ -824,7 +872,13 @@ async function buildContext(items, question) {
       .filter(Boolean).join(" / "));
     push("DOI", item.getField("DOI"));
     push("摘要", item.getField("abstractNote"));
-    const { text, note } = await fullTextOf(item);
+    const activePDF = list.length === 1
+      ? preferredPDF(item, preferredAttachment)
+      : null;
+    if (activePDF) {
+      push("当前打开的 PDF 附件", activePDF.getField("title") || "PDF");
+    }
+    const { text, note } = await fullTextOf(item, activePDF);
     if (note) {
       fulltextNote = fulltextNote ? (fulltextNote + "；" + note) : note;
     }
@@ -838,7 +892,8 @@ async function buildContext(items, question) {
   }
   // Figure / table question: hand the model the caption and the surrounding text.
   try {
-    const figure = await figureContext(list, question);
+    const figure = await figureContext(list, question,
+      list.length === 1 ? preferredAttachment : null);
     if (figure.text) {
       parts.push("", "【" + figure.label + " 的图注与附近正文（从 PDF 文字层提取，图像本身未发送）】",
         figure.text);
@@ -851,12 +906,12 @@ async function buildContext(items, question) {
 }
 
 /** A window of PDF text around a sentence, used for sentence-level questions. */
-async function snippetContext(item, sentence) {
+async function snippetContext(item, sentence, preferredAttachment) {
   try {
     if (!item || !sentence) {
       return "";
     }
-    const { text } = await fullTextOf(item);
+    const { text } = await fullTextOf(item, preferredAttachment);
     if (!text) {
       return "";
     }
@@ -954,7 +1009,7 @@ async function streamChat({ messages, model, signal, onDelta, onReasoning, image
 
 /** One question -> one streamed answer. Shared by the panel and the pane. */
 async function runAsk({ session, item, items, question, refs, render,
-  extra, onToken, onThink, onDone }) {
+  extra, activeAttachment, onToken, onThink, onDone }) {
   const list = (Array.isArray(items) ? items : (item ? [item] : [])).filter(Boolean);
   if (session.busy) {
     return;
@@ -983,7 +1038,7 @@ async function runAsk({ session, item, items, question, refs, render,
   let context = { text: "", fulltextNote: "" };
   if (list.length) {
     try {
-      context = await buildContext(list, question);
+      context = await buildContext(list, question, activeAttachment);
     }
     catch (e) {
       session.status = "读条目信息失败：" + e.message;
@@ -1002,7 +1057,7 @@ async function runAsk({ session, item, items, question, refs, render,
     messages.push({ role: "user", content: "【文献信息】\n" + context.text });
   }
   if (extra) {
-    const snippet = await snippetContext(list[0], extra);
+    const snippet = await snippetContext(list[0], extra, activeAttachment);
     if (snippet) {
       messages.push({
         role: "user",
@@ -2363,13 +2418,16 @@ function renderFloat(panel) {
   }
   const bind = fref(panel, "bind");
   const ftHint = fref(panel, "ftHint");
+  const activeAttachment = activeReaderAttachment();
   if (ftHint) {
     const targets = sessionTargetItems(session, win);
     if (targets.length === 1) {
-      const info = fullTextAvailable(targets[0]);
+      const activePDF = preferredPDF(targets[0], activeAttachment);
+      const info = fullTextAvailable(targets[0], activePDF);
       // Show whether the full text can actually be sent.
       ftHint.textContent = info.available
-        ? ("（全文可用 " + Math.round(info.chars / 1024) + " KB）")
+        ? ("（当前 PDF：" + info.attachmentTitle + " · 全文 "
+          + Math.round(info.chars / 1024) + " KB）")
         : (info.reason === "no-pdf" ? "（没有 PDF 附件）" : "（PDF 未建索引）");
     }
     else {
@@ -2386,7 +2444,9 @@ function renderFloat(panel) {
       || (Array.isArray(session.groupKeys) && session.groupKeys.length > 0);
     targetMode.textContent = pinned
       ? "已手动绑定，不随阅读切换"
-      : "实时跟随活动 PDF 或选中条目";
+      : (activeAttachment
+        ? ("实时跟随 · " + String(activeAttachment.getField("title") || "PDF").slice(0, 30))
+        : "实时跟随活动 PDF 或选中条目");
   }
   renderImagePreview(panel, session);
   const reason = fref(panel, "reason");
@@ -2428,6 +2488,7 @@ function streamInto(panel, text) {
 
 async function askFloat(panel) {
   const win = panel.ownerDocument.defaultView;
+  const activeAttachment = activeReaderAttachment();
   let session = panelSession(panel);
   // Reading a different paper? Switch to that paper's own conversation, unless
   // the current one is explicitly pinned.
@@ -2462,6 +2523,7 @@ async function askFloat(panel) {
     session,
     items,
     question,
+    activeAttachment,
     refs: { ctx: fref(panel, "ctx") },
     onToken: () => streamInto(panel, ""),
     onThink: () => {
@@ -3356,6 +3418,7 @@ function askPane(body, item, session) {
     session,
     item,
     question,
+    activeAttachment: activeReaderAttachment(),
     refs: {
       out: q(body, "out"),
       reason: q(body, "reason"),
@@ -3838,6 +3901,7 @@ async function askAboutSelection(reader, text, mode) {
     items: item ? [item] : [],
     question,
     extra: text,
+    activeAttachment: attachment,
     refs: { ctx: fref(panel, "ctx") },
     onToken: () => streamInto(panel),
     onThink: () => {

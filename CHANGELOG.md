@@ -1,5 +1,11 @@
 # Changelog
 
+## 3.2.14
+
+- Preserve the exact active PDF attachment instead of collapsing it to the parent paper.
+- Send the currently opened main paper or supplement to the model, rather than whichever PDF attachment happens to be first.
+- Show the active PDF attachment name in the context indicator and full-text status.
+
 ## 3.2.13
 
 - Added live tracking for the active PDF reader tab, reader pop-out windows and library selections.
