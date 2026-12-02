@@ -1,5 +1,12 @@
 # Changelog
 
+## 3.2.13
+
+- Added live tracking for the active PDF reader tab, reader pop-out windows and library selections.
+- The panel title now refreshes when the reading target changes and shows a full citation tooltip.
+- Unattached conversations now switch to the current paper's conversation when a question is sent.
+- PDF attachments selected in the library now resolve to their parent paper.
+
 ## 3.2.12
 
 - Fixed conversation controls retaining the initially selected session after switching chats.

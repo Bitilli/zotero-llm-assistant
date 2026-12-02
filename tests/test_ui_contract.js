@@ -25,6 +25,11 @@ for (const required of [
   'Services.prompt.confirm(win, "清空当前对话"',
   "() => panelSession(panel)",
   "session.runEpoch = (session.runEpoch || 0) + 1",
+  "实时跟随活动 PDF 或选中条目",
+  "function registerReadingContextTracking(",
+  "tabs.getTabInfo(tabs.selectedID)",
+  "Services.focus && Services.focus.activeWindow",
+  "!session.autoItemKey || session.autoItemKey !== current[0].key",
 ]) {
   if (!source.includes(required)) {
     throw new Error("Missing composer image-preview contract: " + required);

@@ -9,7 +9,7 @@
  *   and the local self-update channel.
  */
 
-const PLUGIN_VERSION = "3.2.12";
+const PLUGIN_VERSION = "3.2.13";
 // Public releases do not expose the localhost write bridge.
 const SHARED_BUILD = true;
 // Zotero 9 rebuilds and empties plugin item-pane section bodies in some
@@ -191,28 +191,43 @@ function mainWindow() {
   }
 }
 
-/** The bibliographic item behind the PDF that is open in the reader tab. */
+function parentItemForAttachment(itemID) {
+  const attachment = itemID ? Zotero.Items.get(itemID) : null;
+  if (!attachment) {
+    return null;
+  }
+  return attachment.parentItem || attachment;
+}
+
+/** The bibliographic item behind the focused PDF reader. */
 function readerItem() {
   try {
     const win = mainWindow();
+    const activeWindow = Services.focus && Services.focus.activeWindow;
+    // Reader windows opened outside the tab area are not represented by the
+    // main window's selected tab, so inspect the focused reader window first.
+    if (activeWindow && activeWindow !== win) {
+      for (const reader of Zotero.Reader._readers || []) {
+        if (!reader || reader._isTabClosed) {
+          continue;
+        }
+        if (reader._window === activeWindow || reader._iframeWindow === activeWindow) {
+          const focusedItem = parentItemForAttachment(reader.itemID);
+          if (focusedItem) {
+            return focusedItem;
+          }
+        }
+      }
+    }
     const tabs = win && win.Zotero_Tabs;
     if (!tabs || typeof tabs.getTabInfo !== "function") {
       return null;
     }
-    const info = tabs.getTabInfo();
-    if (!info || info.type !== "reader") {
+    const info = tabs.getTabInfo(tabs.selectedID);
+    if (!info || !String(info.type || "").startsWith("reader")) {
       return null;
     }
-    const tab = tabs._getTab(info.id);
-    const itemID = tab && tab.tab && tab.tab.data && tab.tab.data.itemID;
-    if (!itemID) {
-      return null;
-    }
-    const attachment = Zotero.Items.get(itemID);
-    if (!attachment) {
-      return null;
-    }
-    return attachment.parentItem || attachment;
+    return parentItemForAttachment(info.data && info.data.itemID);
   }
   catch (e) {
     return null;
@@ -228,38 +243,64 @@ function targetItem(win) {
   return selectedItem(win);
 }
 
-function targetLabel(win) {
+function itemTargetDescription(item, maxTitle) {
+  const title = String((item && item.getField("title")) || "未命名条目");
+  const compactTitle = title.length > maxTitle
+    ? title.slice(0, maxTitle) + "…"
+    : title;
+  const creator = String((item && item.firstCreator) || "");
+  const year = String((item && item.getField("year")) || "").trim();
+  const compactParts = [compactTitle, creator, year].filter(Boolean);
+  const fullParts = [title, creator, year].filter(Boolean);
+  return {
+    compact: compactParts.join(" · "),
+    full: fullParts.join(" · "),
+  };
+}
+
+function targetDescription(win) {
   const fromReader = readerItem();
   const items = fromReader ? [fromReader] : selectedItems(win);
   if (!items.length) {
-    return "未选中条目（自由提问）";
+    return {
+      label: "未选中条目（自由提问）",
+      full: "当前没有活动 PDF，也没有选中题录；本次为自由提问。",
+    };
   }
-  const first = (items[0].getField("title") || "").slice(0, 30);
+  const details = items.map((item) => itemTargetDescription(item, 42));
   if (items.length > 1) {
-    return "选中 " + items.length + " 篇：" + first + " 等";
+    return {
+      label: "选中 " + items.length + " 篇：" + details[0].compact + " 等",
+      full: "当前选中 " + items.length + " 篇文献：\n"
+        + details.map((entry, index) => (index + 1) + ". " + entry.full).join("\n"),
+    };
   }
-  return (fromReader ? "正在看：" : "选中：") + first;
+  const prefix = fromReader ? "正在看：" : "选中：";
+  return {
+    label: prefix + details[0].compact,
+    full: prefix + details[0].full,
+  };
+}
+
+function targetLabel(win) {
+  return targetDescription(win).label;
 }
 
 function selectedItem(win) {
-  try {
-    const pane = (win && win.ZoteroPane) || Zotero.getActiveZoteroPane();
-    const items = pane && pane.getSelectedItems ? pane.getSelectedItems() : [];
-    return items && items.length ? items[0] : null;
-  }
-  catch (e) {
-    return null;
-  }
+  return selectedItems(win)[0] || null;
 }
 
-/** Regular items currently selected in the item list (attachments/notes filtered out). */
+/** Regular items selected in the item list; PDF attachments map to their paper. */
 function selectedItems(win) {
   try {
     const pane = (win && win.ZoteroPane) || Zotero.getActiveZoteroPane();
     const raw = pane && pane.getSelectedItems ? pane.getSelectedItems() : [];
     const out = [];
     const seen = {};
-    for (const item of raw || []) {
+    for (const selected of raw || []) {
+      const item = selected && selected.isAttachment() && selected.parentItem
+        ? selected.parentItem
+        : selected;
       if (!item || !item.isRegularItem || !item.isRegularItem() || seen[item.key]) {
         continue;
       }
@@ -280,6 +321,89 @@ function readingTargets(win) {
     return [reader];
   }
   return selectedItems(win);
+}
+
+var readingContextObserverID = null;
+var readingContextPollTimer = 0;
+var readingContextRefreshTimer = 0;
+
+function readingContextKey(win) {
+  const reader = readerItem();
+  const items = reader ? [reader] : selectedItems(win);
+  const source = reader ? "reader" : "selection";
+  return source + ":" + items.map((item) => item.libraryID + "/" + item.key).join(",");
+}
+
+function refreshReadingContext(force) {
+  try {
+    const win = mainWindow();
+    const panel = win && win.document.getElementById(PANEL_ID);
+    if (!panel) {
+      return;
+    }
+    const key = readingContextKey(win);
+    if (!force && panel.__readingContextKey === key) {
+      return;
+    }
+    panel.__readingContextKey = key;
+    renderFloat(panel);
+  }
+  catch (e) {
+    recordError("refreshReadingContext", e);
+  }
+}
+
+function scheduleReadingContextRefresh(delay) {
+  if (readingContextRefreshTimer) {
+    clearTimeout(readingContextRefreshTimer);
+  }
+  readingContextRefreshTimer = setTimeout(() => {
+    readingContextRefreshTimer = 0;
+    refreshReadingContext(false);
+  }, typeof delay === "number" ? delay : 100);
+}
+
+function registerReadingContextTracking() {
+  if (readingContextObserverID !== null) {
+    return;
+  }
+  try {
+    readingContextObserverID = Zotero.Notifier.registerObserver({
+      notify: (event, type) => {
+        if ((type === "tab" && (event === "select" || event === "load"))
+          || (type === "item" && event === "select")) {
+          scheduleReadingContextRefresh(80);
+        }
+      },
+    }, ["tab", "item"], "zotero-llm-assistant-reading-context");
+  }
+  catch (e) {
+    recordError("registerReadingContextTracking", e);
+  }
+  if (!readingContextPollTimer) {
+    // Also catches focus changes between separate reader windows, for which
+    // Zotero does not emit an item/tab selection event.
+    readingContextPollTimer = setInterval(() => refreshReadingContext(false), 900);
+  }
+}
+
+function unregisterReadingContextTracking() {
+  if (readingContextRefreshTimer) {
+    clearTimeout(readingContextRefreshTimer);
+    readingContextRefreshTimer = 0;
+  }
+  if (readingContextPollTimer) {
+    clearInterval(readingContextPollTimer);
+    readingContextPollTimer = 0;
+  }
+  if (readingContextObserverID !== null) {
+    try {
+      Zotero.Notifier.unregisterObserver(readingContextObserverID);
+    }
+    catch (e) {
+    }
+    readingContextObserverID = null;
+  }
 }
 
 /**
@@ -1419,7 +1543,7 @@ const FLOAT_BODY = [
   '  <span data-el="ftHint" class="ai-hint"></span>',
   '  <label class="ai-bind" title="把这个对话固定在某篇文献上">'
   + '<input type="checkbox" data-el="bind"><span>📌 绑定文献</span></label>',
-  '  <span class="ai-hint">默认跟随当前文献</span>',
+  '  <span data-el="targetMode" class="ai-hint">实时跟随活动 PDF 或选中条目</span>',
   '  <span data-el="ctx" class="ai-context-count"></span>',
   '</div>',
   '<div data-el="chips" class="ai-chips"></div>',
@@ -1734,20 +1858,33 @@ function sessionTargetItems(session, win) {
 }
 
 function sessionTargetLabel(session, win) {
+  return sessionTargetDescription(session, win).label;
+}
+
+function sessionTargetDescription(session, win) {
   const group = session && Array.isArray(session.groupKeys) && session.groupKeys.length
     ? session.groupKeys.map((key) => Zotero.Items.getByLibraryAndKey(
       Zotero.Libraries.userLibraryID, key)).filter(Boolean)
     : [];
   if (group.length) {
-    return "📌 " + group.length + " 篇：" + (group[0].getField("title") || "").slice(0, 24) + " 等";
+    const details = group.map((item) => itemTargetDescription(item, 36));
+    return {
+      label: "📌 " + group.length + " 篇：" + details[0].compact + " 等",
+      full: "已绑定 " + group.length + " 篇文献：\n"
+        + details.map((entry, index) => (index + 1) + ". " + entry.full).join("\n"),
+    };
   }
   const bound = session && session.itemKey
     ? Zotero.Items.getByLibraryAndKey(Zotero.Libraries.userLibraryID, session.itemKey)
     : null;
   if (bound) {
-    return "📌 " + (bound.getField("title") || "").slice(0, 36);
+    const detail = itemTargetDescription(bound, 52);
+    return {
+      label: "📌 " + detail.compact,
+      full: "已绑定：" + detail.full,
+    };
   }
-  return targetLabel(win);
+  return targetDescription(win);
 }
 
 var pluginRootURI = "";
@@ -2220,7 +2357,9 @@ function renderFloat(panel) {
   renderSessionBar(panel);
   const title = fref(panel, "title");
   if (title) {
-    title.textContent = sessionTargetLabel(session, win);
+    const target = sessionTargetDescription(session, win);
+    title.textContent = target.label;
+    title.title = target.full;
   }
   const bind = fref(panel, "bind");
   const ftHint = fref(panel, "ftHint");
@@ -2238,7 +2377,16 @@ function renderFloat(panel) {
     }
   }
   if (bind) {
-    bind.checked = !!session.itemKey;
+    bind.checked = !!session.itemKey
+      || (Array.isArray(session.groupKeys) && session.groupKeys.length > 0);
+  }
+  const targetMode = fref(panel, "targetMode");
+  if (targetMode) {
+    const pinned = !!session.itemKey
+      || (Array.isArray(session.groupKeys) && session.groupKeys.length > 0);
+    targetMode.textContent = pinned
+      ? "已手动绑定，不随阅读切换"
+      : "实时跟随活动 PDF 或选中条目";
   }
   renderImagePreview(panel, session);
   const reason = fref(panel, "reason");
@@ -2286,8 +2434,8 @@ async function askFloat(panel) {
   const current = readingTargets(win);
   const pinned = !!session.itemKey
     || (Array.isArray(session.groupKeys) && session.groupKeys.length > 0);
-  if (!pinned && current.length === 1 && session.autoItemKey
-    && session.autoItemKey !== current[0].key) {
+  if (!pinned && current.length === 1
+    && (!session.autoItemKey || session.autoItemKey !== current[0].key)) {
     session = sessionForItem(current[0]);
     activeSessionId = session.id;
     panel.__sessionId = session.id;
@@ -4015,6 +4163,12 @@ function startup({ id, version, rootURI }, reason) {
     // before the on-disk state is in memory.
     await loadHistory();
     try {
+      registerReadingContextTracking();
+    }
+    catch (e) {
+      recordError("startup.registerReadingContextTracking", e);
+    }
+    try {
       registerAI();
     }
     catch (e) {
@@ -4075,6 +4229,7 @@ function startup({ id, version, rootURI }, reason) {
 }
 
 function shutdown() {
+  unregisterReadingContextTracking();
   if (!SHARED_BUILD) {
     try {
       delete Zotero.Server.Endpoints[ENDPOINT];
